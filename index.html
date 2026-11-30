@@ -75,15 +75,13 @@
       <label class="btn big">사진·동영상<input type="file" id="pickMedia" accept="image/*,video/*" multiple></label>
       <label class="btn big ghost">파일<input type="file" id="pickAny" multiple></label>
     </div>
-    <p class="msg" id="sendMsg">고르면 바로 올라갑니다. 파일당 최대 50MB.</p>
+    <p class="msg" id="sendMsg">파일당 최대 50MB.</p>
     <ul id="queue"></ul>
   </section>
 
   <section class="card" id="recent" hidden>
     <div class="head"><h2>최근 보낸 파일</h2><button class="ghost small" id="reload">새로고침</button></div>
     <ul id="list"></ul>
-    <p class="note" id="usage"></p>
-    <p class="note">PC가 받으면 "받음"으로 바뀝니다. 받은 파일은 올린 지 3일 뒤 저장소에서 자동 삭제되고, 아직 못 받은 파일은 받을 때까지 남아 있습니다.</p>
     <details id="pwBox">
       <summary>비밀번호 변경</summary>
       <div class="pwf">
@@ -123,7 +121,7 @@
     const c = await store.get();
     const ok = !!(c.url && c.refresh);
     $('#setup').hidden = ok; $('#send').hidden = !ok; $('#recent').hidden = !ok;
-    $('#who').textContent = ok ? '연결됨 · ' + c.url.replace('https://', '') : 'Supabase 정보를 넣고 로그인하세요.';
+    $('#who').textContent = 'Supabase 정보를 넣고 로그인하세요.'; $('#who').hidden = ok;
     if (!ok) { $('#url').value = c.url || ''; $('#key').value = c.key || ''; }
     if (ok) { await refresh(); await takeShared(); }
   }
@@ -220,9 +218,7 @@
       const rows = await sb.listRecent(100) || [];
       ul.textContent = '';
       if (!rows.length) { const li = document.createElement('li'); li.className = 'note'; li.textContent = '아직 보낸 파일이 없습니다.'; ul.append(li); }
-      let total = 0;
       for (const r of rows) {
-        total += Number(r.size) || 0;
         const li = document.createElement('li'); li.className = 'it';
         const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = r.name;
         const del = document.createElement('button'); del.className = 'ghost small'; del.textContent = '삭제';
@@ -236,7 +232,6 @@
         meta.append(st, document.createTextNode(' · ' + fmt(Number(r.size) || 0) + ' · ' + when(r.created_at)));
         li.append(nm, del, meta); ul.append(li);
       }
-      $('#usage').textContent = '저장소 사용 약 ' + fmt(total) + ' / 1GB (무료 요금제)';
     } catch (e) {
       if (!needLogin(e)) { ul.textContent = ''; const li = document.createElement('li'); li.className = 'note'; li.textContent = '목록을 불러오지 못했습니다: ' + e.message; ul.append(li); }
     }
