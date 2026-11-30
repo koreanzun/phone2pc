@@ -33,7 +33,11 @@
   button:disabled{opacity:.5}
   .msg{margin:0;font-size:14px;color:var(--sub);min-height:1.4em}.msg.err{color:var(--red)}.msg.ok{color:var(--green)}
   ul{list-style:none;margin:0;padding:0}
-  li.it{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+  li.it{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:12px 0;border-bottom:1px solid var(--line)}
+  .acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+  .acts .danger{color:var(--red)}
+  a.again{font-size:13px;color:var(--blue)}
+  #stopUp{min-height:44px}
   li.it:last-child{border-bottom:0}
   .nm{font-weight:600;overflow-wrap:anywhere;line-height:1.3}
   .meta{font-size:13px;color:var(--sub);grid-column:1}
@@ -98,6 +102,7 @@
       <label class="btn big ghost">파일<input type="file" id="pickAny" multiple></label>
     </div>
     <p class="msg" id="sendMsg">파일당 최대 500MB.</p>
+    <button class="ghost" id="stopUp" hidden>업로드 중지</button>
     <ul id="queue"></ul>
   </section>
 
@@ -244,9 +249,16 @@
   });
 
   /* ---------- 올리기 ---------- */
+  let stopReq = false, curXhr = null;
+  function stopped() { const e = new Error('중지됨'); e.stopped = true; return e; }
+  $('#stopUp').addEventListener('click', () => {
+    stopReq = true; $('#stopUp').disabled = true; $('#stopUp').textContent = '중지하는 중…';
+    if (curXhr) try { curXhr.abort(); } catch (_) {}
+  });
   function putFile(path, file, onProgress) {
     return Promise.all([sb.token(), sb.uploadUrl(path), store.get()]).then(([tok, url, c]) => new Promise((res, rej) => {
-      const x = new XMLHttpRequest();
+      if (stopReq) return rej(stopped());
+      const x = new XMLHttpRequest(); curXhr = x;
       x.open('POST', url);
       x.setRequestHeader('apikey', c.key);
       x.setRequestHeader('Authorization', 'Bearer ' + tok);
@@ -259,6 +271,8 @@
         rej(new Error('[' + x.status + '] ' + String(m).slice(0, 200)));
       };
       x.onerror = () => rej(new Error('네트워크 오류'));
+      x.onabort = () => rej(stopped());
+      x.onloadend = () => { if (curXhr === x) curXhr = null; };
       x.send(file);
     }));
   }
@@ -267,19 +281,21 @@
     const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = file.name || '이름 없음';
     const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = fmt(file.size) + ' · 대기';
     const bar = document.createElement('div'); bar.className = 'bar'; const bi = document.createElement('i'); bar.append(bi);
-    li.append(nm, document.createElement('span'), meta, bar);
+    li.append(nm, meta, bar);
     $('#queue').append(li);
-    return { li, meta, bi };
+    return { li, nm, meta, bi };
   }
   let active = 0;
   async function uploadAll(files) {
     const arr = Array.from(files || []); if (!arr.length) return;
-    active++;
+    if (!active) { stopReq = false; $('#stopUp').disabled = false; $('#stopUp').textContent = '업로드 중지'; }
+    active++; $('#stopUp').hidden = false;
     say($('#sendMsg'), arr.length + '개 올리는 중… 앱을 닫지 마세요.');
-    let ok = 0, freed = 0;
+    let ok = 0, freed = 0, halted = 0;
     const c = await store.get();
     for (const f of arr) {
       const ui = row(f);
+      if (stopReq) { ui.meta.textContent = fmt(f.size) + ' · 중지됨 (안 보냄)'; halted++; continue; }
       if (f.size > SB.MAX_FILE) { ui.meta.textContent = fmt(f.size) + ' · 500MB를 넘어 보낼 수 없습니다'; ui.meta.style.color = 'var(--red)'; continue; }
       // 저장 공간: 700MB를 넘게 되면 PC가 이미 받은 파일을 오래된 순으로 지워 500MB 아래로
       let room = null;
@@ -289,7 +305,9 @@
         ui.meta.textContent = fmt(f.size) + ' · 저장 공간 부족 (사용 중 ' + fmt(room.total) + '). PC가 받은 뒤 다시 보내세요';
         ui.meta.style.color = 'var(--red)'; continue;
       }
-      const name = String(f.name || ('file-' + Date.now())).slice(0, 255);
+      // 숫자뿐인 사진 이름(예: 7647.jpg)은 촬영 시각으로 (예: 20251130_143012.jpg)
+      const name = String((await SB.photoName(f)) || ('file-' + Date.now())).slice(0, 255);
+      if (name !== f.name) ui.nm.textContent = name + '  (원래 ' + f.name + ')';
       const path = SB.makePath(c.uid, name);
       // 45MB가 넘으면 조각으로 나눠 올림 → PC 확장이 받아서 하나로 합침
       const n = Math.max(1, Math.ceil(f.size / SB.PART_BYTES));
@@ -297,6 +315,7 @@
       const sent = [];
       try {
         for (let i = 0; i < n; i++) {
+          if (stopReq) throw stopped();
           ui.meta.textContent = fmt(f.size) + ' · 올리는 중' + (n > 1 ? ' (' + (i + 1) + '/' + n + ')' : '');
           const piece = n === 1 ? f : f.slice(i * SB.PART_BYTES, Math.min(f.size, (i + 1) * SB.PART_BYTES), 'application/octet-stream');
           await putFile(paths[i], piece, (p) => { ui.bi.style.width = Math.round((i + p) / n * 95) + '%'; });
@@ -304,17 +323,21 @@
         }
         const meta = { name, path, size: f.size, mime: f.type || null };
         if (n > 1) meta.parts = n;
+        if (stopReq) throw stopped();
         await sb.insertRow(meta);
         ui.bi.style.width = '100%'; ui.meta.textContent = fmt(f.size) + ' · 완료' + (n > 1 ? ' (조각 ' + n + '개)' : ''); ok++;
       } catch (e) {
         if (sent.length) await sb.req('/storage/v1/object/' + SB.BUCKET, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: sent }) }).catch(() => {});
+        if (e.stopped) { ui.meta.textContent = fmt(f.size) + ' · 중지됨 (올리던 조각은 지움)'; halted++; continue; }
         ui.meta.textContent = fmt(f.size) + ' · 실패: ' + e.message; ui.meta.style.color = 'var(--red)';
         if (needLogin(e)) break;
       }
     }
-    active--;
+    active--; if (!active) $('#stopUp').hidden = true;
     const extra = freed ? ' (공간 확보: PC가 받은 옛 파일 ' + freed + '개 삭제)' : '';
-    say($('#sendMsg'), (ok === arr.length ? ok + '개 보냄. 켜져 있는 PC가 자동으로 받아요.' : ok + '개 보냄, ' + (arr.length - ok) + '개 실패') + extra, ok === arr.length ? 'ok' : 'err');
+    const failed = arr.length - ok - halted;
+    if (halted) say($('#sendMsg'), '중지했어요. ' + ok + '개는 이미 보냈어요.' + (failed ? ' (' + failed + '개 실패)' : '') + extra, failed ? 'err' : '');
+    else say($('#sendMsg'), (ok === arr.length ? ok + '개 보냄. 켜져 있는 PC가 자동으로 받아요.' : ok + '개 보냄, ' + failed + '개 실패') + extra, ok === arr.length ? 'ok' : 'err');
     refresh();
     setTimeout(() => { if (!active) $('#queue').textContent = ''; }, 8000);
   }
@@ -349,19 +372,45 @@
     for (const r of show) {
       const li = document.createElement('li'); li.className = 'it';
       const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = r.name;
-      const del = document.createElement('button'); del.className = 'ghost small'; del.textContent = '삭제';
-      del.addEventListener('click', async () => {
-        if (del.dataset.arm !== '1') { del.dataset.arm = '1'; del.textContent = '삭제?'; setTimeout(() => { del.dataset.arm = ''; del.textContent = '삭제'; }, 4000); return; }
-        del.disabled = true;
-        try { await sb.removeRows([r]); refresh(); } catch (e) { del.disabled = false; del.textContent = '실패'; needLogin(e); }
-      });
       const meta = document.createElement('div'); meta.className = 'meta';
       const st = document.createElement('b');
       if (r.downloaded_at) { st.className = 'd'; st.textContent = '받음 ' + when(r.downloaded_at); }
       else { st.className = 'w'; st.textContent = 'PC 대기'; }
       meta.append(st, document.createTextNode(' · ' + fmt(Number(r.size) || 0) + ' · 올림 ' + when(r.created_at)));
-      li.append(nm, del, meta); ul.append(li);
+      const acts = document.createElement('div'); acts.className = 'acts';
+      const btn = (text, cls, fn) => { const b = document.createElement('button'); b.className = 'small ' + cls; b.textContent = text; b.addEventListener('click', () => fn(b)); acts.append(b); return b; };
+      btn('폰에 저장', 'ghost', (b) => saveToPhone(r, b, li));
+      if (r.downloaded_at) btn('PC로 다시', 'ghost', (b) => resendToPC(r, b));
+      btn('삭제', 'ghost danger', async (b) => {                 // 한 번 누르면 바로 삭제
+        b.disabled = true; b.textContent = '삭제 중…';
+        try { await sb.removeRows([r]); li.remove(); rows = rows.filter((x) => x !== r); renderList(); }
+        catch (e) { b.disabled = false; b.textContent = '삭제 실패'; needLogin(e); }
+      });
+      li.append(nm, meta, acts); ul.append(li);
     }
+  }
+  // PC로 다시: 받은 표시를 지우면 새로운 파일로 돌아가고, 켜져 있는 PC가 30초 안에 다시 받음
+  async function resendToPC(r, b) {
+    b.disabled = true; b.textContent = '보내는 중…';
+    try { await sb.markPending(r.id); r.downloaded_at = null; renderList(); say($('#sendMsg'), '"' + r.name + '"을(를) PC가 다시 받아요.', 'ok'); }
+    catch (e) { b.disabled = false; b.textContent = '실패'; needLogin(e); }
+  }
+  // 폰에 저장: 파일을 받아(조각이면 합쳐서) 이 폰의 다운로드로 저장
+  async function saveToPhone(r, b, li) {
+    b.disabled = true; b.textContent = '받는 중…';
+    try {
+      const blob = await sb.fetchBlob(r, (p) => { b.textContent = '받는 중 ' + Math.round(p * 100) + '%'; });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = r.name; a.rel = 'noopener';
+      document.body.append(a); a.click(); a.remove();
+      // 브라우저가 자동 저장을 막았을 때를 대비해 직접 누를 수 있는 링크도 보여 줌
+      const old = li.querySelector('.again'); if (old) old.remove();
+      const link = document.createElement('a'); link.className = 'again'; link.href = url; link.download = r.name; link.textContent = '저장이 안 됐으면 여기를 누르세요';
+      li.append(link);
+      setTimeout(() => { URL.revokeObjectURL(url); link.remove(); }, 120000);
+      b.textContent = '폰에 저장됨';
+    } catch (e) { b.textContent = '저장 실패'; say($('#sendMsg'), '폰에 저장 실패: ' + e.message, 'err'); needLogin(e); }
+    setTimeout(() => { b.disabled = false; b.textContent = '폰에 저장'; }, 4000);
   }
   async function refresh() {
     try {

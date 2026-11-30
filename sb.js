@@ -162,7 +162,7 @@
     return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at&downloaded_at=is.null&order=created_at.asc&limit=' + (limit || 50));
   };
   SB.prototype.listRecent = function (limit) {
-    return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at,downloaded_at&order=created_at.desc&limit=' + (limit || 100));
+    return this.json('/rest/v1/files?select=id,name,path,size,parts,mime,created_at,downloaded_at&order=created_at.desc&limit=' + (limit || 100));
   };
   SB.prototype.countPending = async function () {
     const rows = await this.json('/rest/v1/files?select=id&downloaded_at=is.null&limit=1000');
@@ -172,6 +172,27 @@
     const safe = (ids || []).filter(x => /^[0-9a-f-]{36}$/i.test(String(x)));
     if (!safe.length) return Promise.resolve([]);
     return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at,downloaded_at&id=in.(' + safe.join(',') + ')');
+  };
+  // PC로 다시: '받음' 표시를 지워 새 파일로 되돌림 → 켜져 있는 PC가 자동으로 다시 받음
+  SB.prototype.markPending = function (id) {
+    return this.req('/rest/v1/files?id=eq.' + encodeURIComponent(id), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      body: JSON.stringify({ downloaded_at: null })
+    });
+  };
+  // 파일 내용 받기(조각이면 합쳐서) → Blob. 크기가 안 맞으면 오류
+  SB.prototype.fetchBlob = async function (row, onProgress) {
+    const paths = SB.partPaths(row), parts = [];
+    for (let i = 0; i < paths.length; i++) {
+      const url = await this.signedUrl(paths[i], 600);
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('파일을 받지 못했습니다 (' + r.status + ')');
+      parts.push(await r.blob());
+      if (onProgress) onProgress((i + 1) / paths.length);
+    }
+    const b = new Blob(parts, { type: row.mime || 'application/octet-stream' });
+    if (b.size !== Number(row.size)) throw new Error('받은 크기가 맞지 않습니다 (' + b.size + ' / ' + row.size + ')');
+    return b;
   };
   SB.prototype.insertRow = function (row) {
     return this.req('/rest/v1/files', { method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(row) });
@@ -239,6 +260,60 @@
     return this.removeRows(rows || []);
   };
 
+  /* ---------- 사진 이름: 숫자뿐인 JPG는 촬영 시각으로 ----------
+     안드로이드 사진 선택 창이 7647.jpg 같은 숫자 이름을 넘겨줄 때가 있어, 사진 속 촬영 정보(EXIF)로 이름을 만듦 */
+  function exifDate(buf) {               // buf: 사진 앞부분 ArrayBuffer → 'YYYYMMDD_HHMMSS' 또는 null
+    try {
+      const v = new DataView(buf), n = v.byteLength;
+      if (n < 4 || v.getUint16(0) !== 0xFFD8) return null;
+      let o = 2;
+      while (o + 4 <= n) {
+        if (v.getUint8(o) !== 0xFF) return null;
+        const mk = v.getUint8(o + 1);
+        if (mk === 0xD9 || mk === 0xDA) return null;
+        const len = v.getUint16(o + 2);
+        if (len < 2) return null;
+        if (mk === 0xE1 && o + 10 <= n && v.getUint32(o + 4) === 0x45786966 && v.getUint16(o + 8) === 0)
+          return tiffDate(v, o + 10, Math.min(n, o + 2 + len));
+        o += 2 + len;
+      }
+    } catch (_) {}
+    return null;
+  }
+  function tiffDate(v, t, end) {
+    if (t + 8 > end) return null;
+    const bo = v.getUint16(t), le = bo === 0x4949 ? true : bo === 0x4D4D ? false : null;
+    if (le === null) return null;
+    const u16 = (p) => v.getUint16(p, le), u32 = (p) => v.getUint32(p, le);
+    const ifd = (off) => {
+      const p = t + off; if (off < 8 || p + 2 > end) return null;
+      const out = {}, cnt = u16(p);
+      for (let i = 0; i < cnt; i++) { const e = p + 2 + i * 12; if (e + 12 > end) break; out[u16(e)] = { type: u16(e + 2), count: u32(e + 4), at: e + 8 }; }
+      return out;
+    };
+    const str = (en) => {
+      if (!en || en.type !== 2 || en.count < 19) return null;
+      const p = t + u32(en.at); if (p + 19 > end) return null;
+      let s = ''; for (let i = 0; i < 19; i++) s += String.fromCharCode(v.getUint8(p + i));
+      return s;
+    };
+    const d0 = ifd(u32(t + 4)); if (!d0) return null;
+    let s = null;
+    if (d0[0x8769]) { const ex = ifd(u32(d0[0x8769].at)); if (ex) s = str(ex[0x9003]) || str(ex[0x9004]); }   // 촬영 시각 → 디지털화 시각
+    if (!s) s = str(d0[0x0132]);                                                                           // 없으면 파일 수정 시각
+    const m = s && s.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
+    if (!m || m[1] === '0000' || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31) return null;
+    return m[1] + m[2] + m[3] + '_' + m[4] + m[5] + m[6];
+  }
+  const isNumericJpg = (name) => /^\d+\.jpe?g$/i.test(String(name || ''));
+  // 숫자뿐인 JPG 이름이면 촬영 시각 이름으로. 촬영 정보가 없으면 원래 이름 그대로
+  async function photoName(file) {
+    const name = String(file.name || '');
+    if (!isNumericJpg(name)) return name;
+    try { const d = exifDate(await file.slice(0, 256 * 1024).arrayBuffer()); if (d) return d + name.slice(name.lastIndexOf('.')).toLowerCase(); } catch (_) {}
+    return name;
+  }
+
   /* ---------- 설정 링크: 앱주소#s=<URL·공개키를 담은 값> ----------
      # 뒤 내용은 GitHub 서버로 전송되지 않고 앱 안에서만 읽힘. 이메일·비밀번호는 절대 넣지 않음. */
   function b64urlEncode(str) {
@@ -265,6 +340,7 @@
     } catch (_) { return null; }
   }
 
+  SB.exifDate = exifDate; SB.photoName = photoName;
   SB.makeSetupLink = makeSetupLink; SB.parseSetupLink = parseSetupLink;
   SB.KEEP_MS = KEEP_MS; SB.BUCKET = BUCKET; SB.PART_BYTES = PART_BYTES; SB.ROOM_HIGH = ROOM_HIGH; SB.ROOM_LOW = ROOM_LOW; SB.ROOM_HARD = ROOM_HARD; SB.MAX_FILE = MAX_FILE; SB.partPaths = partPaths;
   SB.normUrl = normUrl; SB.jwtSub = jwtSub; SB.makePath = makePath;
