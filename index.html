@@ -47,6 +47,14 @@
   .pwf{display:flex;flex-direction:column;gap:10px;padding-top:8px}
   label.chk{display:flex;gap:8px;align-items:flex-start;font-size:14px;color:var(--sub)}
   label.chk input{width:18px;height:18px;margin:1px 0 0;flex:none}
+  .cfg{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--bg);border:1.5px solid var(--line);border-radius:12px;padding:10px 12px}
+  .cfg > div{display:flex;flex-direction:column}.cfg b{overflow-wrap:anywhere}
+  .qr{background:#fff;border-radius:12px;padding:10px;width:min(240px,100%);align-self:center}
+  .qr svg{display:block;width:100%;height:auto}
+  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--line);border-radius:12px;padding:4px}
+  .tab{min-height:40px;padding:6px 8px;font-size:15px;background:transparent;color:var(--sub);border-radius:9px}
+  .tab[aria-selected=true]{background:var(--bg);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+  .tab b{margin-left:4px;color:var(--blue)}
   [hidden]{display:none!important}
 </style>
 </head>
@@ -60,8 +68,22 @@
   <!-- 처음 설정 / 다시 로그인 -->
   <section class="card" id="setup" hidden>
     <h2>처음 한 번만 설정</h2>
-    <label class="f">Project URL<input type="text" id="url" placeholder="https://xxxx.supabase.co" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
-    <label class="f">API 키 (anon 또는 publishable)<input type="text" id="key" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+    <div id="cfgOk" class="cfg" hidden>
+      <div><span class="note">연결할 곳</span><b id="cfgHost"></b></div>
+      <button class="ghost small" id="cfgChange">바꾸기</button>
+    </div>
+    <div id="cfgNeed" class="pwf">
+      <label class="f">설정 링크 붙여넣기<input type="text" id="setupLink" placeholder="받은 설정 링크를 여기에 붙여넣기" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+      <p class="note">설정 링크는 이미 로그인한 기기의 앱 → "다른 기기·다른 사람 연결"에서 만들 수 있어요.</p>
+      <details>
+        <summary>직접 입력</summary>
+        <div class="pwf">
+          <label class="f">Project URL<input type="text" id="url" placeholder="https://xxxx.supabase.co" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+          <label class="f">API 키 (anon 또는 publishable)<input type="text" id="key" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+          <button class="ghost small" id="cfgApply">확인</button>
+        </div>
+      </details>
+    </div>
     <label class="f">이메일<input type="email" id="email" autocapitalize="off" autocomplete="username"></label>
     <label class="f">비밀번호<input type="password" id="pw" autocomplete="current-password"></label>
     <button id="login">로그인</button>
@@ -75,12 +97,16 @@
       <label class="btn big">사진·동영상<input type="file" id="pickMedia" accept="image/*,video/*" multiple></label>
       <label class="btn big ghost">파일<input type="file" id="pickAny" multiple></label>
     </div>
-    <p class="msg" id="sendMsg">파일당 최대 50MB.</p>
+    <p class="msg" id="sendMsg">파일당 최대 500MB.</p>
     <ul id="queue"></ul>
   </section>
 
   <section class="card" id="recent" hidden>
     <div class="head"><h2>최근 보낸 파일</h2><button class="ghost small" id="reload">새로고침</button></div>
+    <div class="tabs" role="tablist">
+      <button class="tab" id="tabNew" role="tab" aria-selected="true">새로운 파일</button>
+      <button class="tab" id="tabGot" role="tab" aria-selected="false">받은 파일</button>
+    </div>
     <ul id="list"></ul>
     <details id="pwBox">
       <summary>비밀번호 변경</summary>
@@ -93,11 +119,21 @@
         <p class="msg" id="pwMsg"></p>
       </div>
     </details>
+    <details id="shareBox">
+      <summary>다른 기기·다른 사람 연결</summary>
+      <div class="pwf">
+        <p class="note">이 링크와 QR에는 연결 정보(주소·공개 키)만 들어 있고, 이메일·비밀번호는 없어요. 받은 사람은 링크를 열고 자기 이메일·비밀번호만 넣으면 됩니다.</p>
+        <div id="qr" class="qr" role="img" aria-label="설정 링크 QR코드"></div>
+        <div class="grid2"><button id="shareLink">링크 보내기</button><button class="ghost" id="copyLink">링크 복사</button></div>
+        <p class="msg" id="shareMsg"></p>
+      </div>
+    </details>
     <button class="ghost small" id="logout">이 폰에서 로그아웃</button>
   </section>
 </main>
 
 <script src="sb.js"></script>
+<script src="qrcode.js"></script>
 <script>
 {
   const $ = (s) => document.querySelector(s);
@@ -117,21 +153,76 @@
   }
   function say(el, t, cls) { el.textContent = t; el.className = 'msg' + (cls ? ' ' + cls : ''); }
 
+  /* ---------- 연결 정보(설정 링크) ---------- */
+  let cfg = null;   // {url, key} — 로그인 전 화면에서 쓸 연결 정보
+  function setCfg(v) {
+    cfg = v;
+    $('#cfgOk').hidden = !v; $('#cfgNeed').hidden = !!v;
+    $('#cfgHost').textContent = v ? v.url.replace('https://', '') : '';
+    if (v) { $('#url').value = v.url; $('#key').value = v.key; $('#setupLink').value = ''; }
+  }
+  $('#setupLink').addEventListener('input', () => {
+    const v = SB.parseSetupLink($('#setupLink').value);
+    if (v) { setCfg(v); store.set({ url: v.url, key: v.key }); say($('#loginMsg'), '연결 정보가 들어갔어요. 이메일과 비밀번호만 넣으세요.', 'ok'); }
+    else if ($('#setupLink').value.trim()) say($('#loginMsg'), '설정 링크가 올바르지 않습니다. 받은 링크 전체를 붙여넣어 주세요.', 'err');
+  });
+  $('#cfgApply').addEventListener('click', () => {
+    try { const v = { url: SB.normUrl($('#url').value), key: $('#key').value.trim() }; if (!v.key) throw new Error('API 키를 넣어 주세요.'); setCfg(v); say($('#loginMsg'), ''); }
+    catch (e) { say($('#loginMsg'), e.message, 'err'); }
+  });
+  $('#cfgChange').addEventListener('click', () => { setCfg(null); $('#url').value = ''; $('#key').value = ''; });
+
+  // 링크로 열렸을 때: 주소의 #s=... 를 읽어 저장하고 주소창에서는 지움
+  async function takeLink() {
+    const v = SB.parseSetupLink(location.hash);
+    if (!location.hash) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    if (!v) return;
+    const c = await store.get();
+    if (c.refresh) return;                       // 이미 로그인된 기기는 링크로 연결을 바꾸지 않음
+    await store.set({ url: v.url, key: v.key });
+  }
+
   async function show() {
     const c = await store.get();
     const ok = !!(c.url && c.refresh);
     $('#setup').hidden = ok; $('#send').hidden = !ok; $('#recent').hidden = !ok;
-    $('#who').textContent = 'Supabase 정보를 넣고 로그인하세요.'; $('#who').hidden = ok;
-    if (!ok) { $('#url').value = c.url || ''; $('#key').value = c.key || ''; }
+    $('#who').textContent = '설정 링크를 붙여넣고 이메일·비밀번호로 로그인하세요.'; $('#who').hidden = ok;
+    if (!ok) setCfg(c.url && c.key ? { url: c.url, key: c.key } : null);
     if (ok) { await refresh(); await takeShared(); }
   }
   function needLogin(e) { if (e && e.needLogin) { show(); return true; } return false; }
 
   $('#login').addEventListener('click', async () => {
+    if (!cfg) return say($('#loginMsg'), '먼저 설정 링크를 붙여넣어 주세요.', 'err');
     const b = $('#login'); b.disabled = true; say($('#loginMsg'), '로그인 중…');
-    try { await sb.login($('#url').value, $('#key').value, $('#email').value, $('#pw').value); $('#pw').value = ''; say($('#loginMsg'), ''); await show(); }
+    try { await sb.login(cfg.url, cfg.key, $('#email').value, $('#pw').value); $('#pw').value = ''; say($('#loginMsg'), ''); await show(); }
     catch (e) { say($('#loginMsg'), '로그인 실패: ' + e.message, 'err'); }
     b.disabled = false;
+  });
+
+  /* ---------- 다른 기기·다른 사람 연결: 링크와 QR ---------- */
+  async function myLink() { const c = await store.get(); return SB.makeSetupLink(location.origin + location.pathname, c.url, c.key); }
+  $('#shareBox').addEventListener('toggle', async () => {
+    if (!$('#shareBox').open) return;
+    try {
+      const link = await myLink();
+      const q = qrcode(0, 'M'); q.addData(link); q.make();
+      $('#qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+    } catch (e) { say($('#shareMsg'), 'QR을 만들지 못했습니다: ' + e.message, 'err'); }
+  });
+  $('#copyLink').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(await myLink()); say($('#shareMsg'), '링크를 복사했어요. 카톡 등에 붙여넣어 보내세요.', 'ok'); }
+    catch (_) { say($('#shareMsg'), '복사하지 못했습니다. "링크 보내기"를 써 주세요.', 'err'); }
+  });
+  $('#shareLink').addEventListener('click', async () => {
+    const link = await myLink();
+    if (navigator.share) {
+      try { await navigator.share({ title: 'PC로 파일 보내기 설정', text: '이 링크를 열고 이메일·비밀번호로 로그인하세요.', url: link }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    try { await navigator.clipboard.writeText(link); say($('#shareMsg'), '공유 기능이 없어 링크를 복사했어요.', 'ok'); }
+    catch (_) { say($('#shareMsg'), '이 기기에서는 공유·복사를 할 수 없습니다.', 'err'); }
   });
   $('#logout').addEventListener('click', async () => { await sb.logout(); show(); });
   $('#reload').addEventListener('click', () => refresh());
@@ -185,55 +276,100 @@
     const arr = Array.from(files || []); if (!arr.length) return;
     active++;
     say($('#sendMsg'), arr.length + '개 올리는 중… 앱을 닫지 마세요.');
-    let ok = 0;
+    let ok = 0, freed = 0;
     const c = await store.get();
     for (const f of arr) {
       const ui = row(f);
-      if (f.size > SB.MAX_BYTES) { ui.meta.textContent = fmt(f.size) + ' · 50MB를 넘어 보낼 수 없습니다'; ui.meta.style.color = 'var(--red)'; continue; }
+      if (f.size > SB.MAX_FILE) { ui.meta.textContent = fmt(f.size) + ' · 500MB를 넘어 보낼 수 없습니다'; ui.meta.style.color = 'var(--red)'; continue; }
+      // 저장 공간: 700MB를 넘게 되면 PC가 이미 받은 파일을 오래된 순으로 지워 500MB 아래로
+      let room = null;
+      try { ui.meta.textContent = fmt(f.size) + ' · 저장 공간 확인 중'; room = await sb.makeRoom(f.size); freed += room.removed; }
+      catch (e) { if (needLogin(e)) break; }
+      if (room && room.total + f.size > SB.ROOM_HARD) {
+        ui.meta.textContent = fmt(f.size) + ' · 저장 공간 부족 (사용 중 ' + fmt(room.total) + '). PC가 받은 뒤 다시 보내세요';
+        ui.meta.style.color = 'var(--red)'; continue;
+      }
       const name = String(f.name || ('file-' + Date.now())).slice(0, 255);
       const path = SB.makePath(c.uid, name);
+      // 45MB가 넘으면 조각으로 나눠 올림 → PC 확장이 받아서 하나로 합침
+      const n = Math.max(1, Math.ceil(f.size / SB.PART_BYTES));
+      const paths = SB.partPaths({ path, parts: n });
+      const sent = [];
       try {
-        ui.meta.textContent = fmt(f.size) + ' · 올리는 중';
-        await putFile(path, f, (p) => { ui.bi.style.width = Math.round(p * 95) + '%'; });
-        try { await sb.insertRow({ name, path, size: f.size, mime: f.type || null }); }
-        catch (e) { await sb.req('/storage/v1/object/' + SB.BUCKET, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: [path] }) }).catch(() => {}); throw e; }
-        ui.bi.style.width = '100%'; ui.meta.textContent = fmt(f.size) + ' · 완료'; ok++;
+        for (let i = 0; i < n; i++) {
+          ui.meta.textContent = fmt(f.size) + ' · 올리는 중' + (n > 1 ? ' (' + (i + 1) + '/' + n + ')' : '');
+          const piece = n === 1 ? f : f.slice(i * SB.PART_BYTES, Math.min(f.size, (i + 1) * SB.PART_BYTES), 'application/octet-stream');
+          await putFile(paths[i], piece, (p) => { ui.bi.style.width = Math.round((i + p) / n * 95) + '%'; });
+          sent.push(paths[i]);
+        }
+        const meta = { name, path, size: f.size, mime: f.type || null };
+        if (n > 1) meta.parts = n;
+        await sb.insertRow(meta);
+        ui.bi.style.width = '100%'; ui.meta.textContent = fmt(f.size) + ' · 완료' + (n > 1 ? ' (조각 ' + n + '개)' : ''); ok++;
       } catch (e) {
+        if (sent.length) await sb.req('/storage/v1/object/' + SB.BUCKET, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: sent }) }).catch(() => {});
         ui.meta.textContent = fmt(f.size) + ' · 실패: ' + e.message; ui.meta.style.color = 'var(--red)';
         if (needLogin(e)) break;
       }
     }
     active--;
-    say($('#sendMsg'), ok === arr.length ? ok + '개 보냄. PC 크롬에서 확장 아이콘을 눌러 받으세요.' : ok + '개 보냄, ' + (arr.length - ok) + '개 실패', ok === arr.length ? 'ok' : 'err');
+    const extra = freed ? ' (공간 확보: PC가 받은 옛 파일 ' + freed + '개 삭제)' : '';
+    say($('#sendMsg'), (ok === arr.length ? ok + '개 보냄. 켜져 있는 PC가 자동으로 받아요.' : ok + '개 보냄, ' + (arr.length - ok) + '개 실패') + extra, ok === arr.length ? 'ok' : 'err');
     refresh();
     setTimeout(() => { if (!active) $('#queue').textContent = ''; }, 8000);
   }
   for (const id of ['#pickMedia', '#pickAny']) $(id).addEventListener('change', (e) => { const fl = Array.from(e.target.files || []); e.target.value = ''; uploadAll(fl); });
 
   /* ---------- 목록 ---------- */
+  let rows = [], tab = 'new';
+  function setTab(t) {
+    tab = t;
+    $('#tabNew').setAttribute('aria-selected', String(t === 'new'));
+    $('#tabGot').setAttribute('aria-selected', String(t === 'got'));
+    renderList();
+  }
+  $('#tabNew').addEventListener('click', () => setTab('new'));
+  $('#tabGot').addEventListener('click', () => setTab('got'));
+
+  function tabLabel(btn, text, n) {
+    btn.textContent = text;
+    if (n) { const b = document.createElement('b'); b.textContent = n; btn.append(b); }
+  }
+  function renderList() {
+    const ul = $('#list'); ul.textContent = '';
+    const fresh = rows.filter((r) => !r.downloaded_at), got = rows.filter((r) => r.downloaded_at);
+    tabLabel($('#tabNew'), '새로운 파일', fresh.length);
+    tabLabel($('#tabGot'), '받은 파일', got.length);
+    const show = tab === 'new' ? fresh : got;
+    if (!show.length) {
+      const li = document.createElement('li'); li.className = 'note';
+      li.textContent = tab === 'new' ? '아직 PC로 받지 않은 파일이 없습니다.' : '받은 파일이 없습니다.';
+      ul.append(li); return;
+    }
+    for (const r of show) {
+      const li = document.createElement('li'); li.className = 'it';
+      const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = r.name;
+      const del = document.createElement('button'); del.className = 'ghost small'; del.textContent = '삭제';
+      del.addEventListener('click', async () => {
+        if (del.dataset.arm !== '1') { del.dataset.arm = '1'; del.textContent = '삭제?'; setTimeout(() => { del.dataset.arm = ''; del.textContent = '삭제'; }, 4000); return; }
+        del.disabled = true;
+        try { await sb.removeRows([r]); refresh(); } catch (e) { del.disabled = false; del.textContent = '실패'; needLogin(e); }
+      });
+      const meta = document.createElement('div'); meta.className = 'meta';
+      const st = document.createElement('b');
+      if (r.downloaded_at) { st.className = 'd'; st.textContent = '받음 ' + when(r.downloaded_at); }
+      else { st.className = 'w'; st.textContent = 'PC 대기'; }
+      meta.append(st, document.createTextNode(' · ' + fmt(Number(r.size) || 0) + ' · 올림 ' + when(r.created_at)));
+      li.append(nm, del, meta); ul.append(li);
+    }
+  }
   async function refresh() {
-    const ul = $('#list');
     try {
       sb.cleanup().catch(() => {});
-      const rows = await sb.listRecent(100) || [];
-      ul.textContent = '';
-      if (!rows.length) { const li = document.createElement('li'); li.className = 'note'; li.textContent = '아직 보낸 파일이 없습니다.'; ul.append(li); }
-      for (const r of rows) {
-        const li = document.createElement('li'); li.className = 'it';
-        const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = r.name;
-        const del = document.createElement('button'); del.className = 'ghost small'; del.textContent = '삭제';
-        del.addEventListener('click', async () => {
-          if (del.dataset.arm !== '1') { del.dataset.arm = '1'; del.textContent = '삭제?'; setTimeout(() => { del.dataset.arm = ''; del.textContent = '삭제'; }, 4000); return; }
-          del.disabled = true;
-          try { await sb.removeRows([r]); refresh(); } catch (e) { del.disabled = false; del.textContent = '실패'; needLogin(e); }
-        });
-        const meta = document.createElement('div'); meta.className = 'meta';
-        const st = document.createElement('b'); st.className = r.downloaded_at ? 'd' : 'w'; st.textContent = r.downloaded_at ? '받음' : 'PC 대기';
-        meta.append(st, document.createTextNode(' · ' + fmt(Number(r.size) || 0) + ' · ' + when(r.created_at)));
-        li.append(nm, del, meta); ul.append(li);
-      }
+      rows = (await sb.listRecent(100)) || [];
+      renderList();
     } catch (e) {
-      if (!needLogin(e)) { ul.textContent = ''; const li = document.createElement('li'); li.className = 'note'; li.textContent = '목록을 불러오지 못했습니다: ' + e.message; ul.append(li); }
+      if (!needLogin(e)) { const ul = $('#list'); ul.textContent = ''; const li = document.createElement('li'); li.className = 'note'; li.textContent = '목록을 불러오지 못했습니다: ' + e.message; ul.append(li); }
     }
   }
 
@@ -260,7 +396,7 @@
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#recent').hidden) refresh(); });
-  show();
+  takeLink().then(show);
 }
 </script>
 </body>

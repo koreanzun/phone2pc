@@ -4,12 +4,31 @@
   'use strict';
   const KEEP_MS = 3 * 24 * 60 * 60 * 1000;   // 중간 저장소 보관 기간: 3일
   const BUCKET = 'inbox';
-  const MAX_BYTES = 50 * 1024 * 1024;          // Supabase 무료 요금제 파일당 상한
+  const PART_BYTES = 45 * 1024 * 1024;         // 조각 크기 (무료 요금제 파일당 상한 50MB보다 작게)
+  const MAX_FILE = 500 * 1024 * 1024;          // 파일 하나 최대 (무료 저장 용량 1GB를 고려)
+  const MAX_PARTS = 20;
+  // 저장 공간 관리 (무료 요금제 전체 1GB)
+  const ROOM_HIGH = 700 * 1024 * 1024;         // 이 값을 넘으면
+  const ROOM_LOW = 500 * 1024 * 1024;          // 받은 파일을 오래된 순으로 지워 이 값 아래로
+  const ROOM_HARD = 950 * 1024 * 1024;         // 지워도 이 값을 넘으면 새 업로드 중단 (1GB 여유)
+  // 저장소 안의 실제 파일 목록: 조각이 1개면 path 그대로, 여러 개면 path.p001, path.p002 …
+  function partPaths(row) {
+    const n = Math.max(1, Math.min(MAX_PARTS, Number(row && row.parts) || 1));
+    if (n === 1) return [row.path];
+    return Array.from({ length: n }, (_, i) => row.path + '.p' + String(i + 1).padStart(3, '0'));
+  }
 
+  // 여러 모양으로 붙여넣어도 https://<프로젝트id>.supabase.co 로 맞춰 줌
+  //  - https://abcd.supabase.co/rest/v1/  (Data API 주소)   - abcd.supabase.co   (https 없이)
+  //  - https://supabase.com/dashboard/project/abcd/...       (대시보드 주소)
   function normUrl(u) {
-    const s = String(u || '').trim().replace(/\/+$/, '').toLowerCase();
-    if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(s)) throw new Error('Project URL은 https://xxxx.supabase.co 형식이어야 합니다.');
-    return s;
+    let s = String(u || '').trim().toLowerCase().replace(/\s+/g, '');
+    let m = s.match(/supabase\.com\/dashboard\/project\/([a-z0-9]{8,40})(?:[\/?#]|$)/);
+    if (m) return 'https://' + m[1] + '.supabase.co';
+    if (!/^https?:\/\//.test(s)) s = 'https://' + s;
+    m = s.match(/^https?:\/\/([a-z0-9-]+)\.supabase\.co(?::443)?(?:[\/?#].*)?$/);
+    if (m) return 'https://' + m[1] + '.supabase.co';
+    throw new Error('Project URL은 https://xxxx.supabase.co 모양이어야 합니다. 대시보드 주소창의 project/ 뒤 영문을 xxxx 자리에 넣어도 됩니다.');
   }
   function b64urlDecode(p) {
     p = p.replace(/-/g, '+').replace(/_/g, '/');
@@ -140,10 +159,10 @@
 
   /* ---------- 목록 ---------- */
   SB.prototype.listPending = function (limit) {
-    return this.json('/rest/v1/files?select=id,name,path,size,created_at&downloaded_at=is.null&order=created_at.asc&limit=' + (limit || 50));
+    return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at&downloaded_at=is.null&order=created_at.asc&limit=' + (limit || 50));
   };
   SB.prototype.listRecent = function (limit) {
-    return this.json('/rest/v1/files?select=id,name,path,size,created_at,downloaded_at&order=created_at.desc&limit=' + (limit || 100));
+    return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at,downloaded_at&order=created_at.desc&limit=' + (limit || 100));
   };
   SB.prototype.countPending = async function () {
     const rows = await this.json('/rest/v1/files?select=id&downloaded_at=is.null&limit=1000');
@@ -152,7 +171,7 @@
   SB.prototype.getRows = function (ids) {
     const safe = (ids || []).filter(x => /^[0-9a-f-]{36}$/i.test(String(x)));
     if (!safe.length) return Promise.resolve([]);
-    return this.json('/rest/v1/files?select=id,name,path,size,created_at,downloaded_at&id=in.(' + safe.join(',') + ')');
+    return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at,downloaded_at&id=in.(' + safe.join(',') + ')');
   };
   SB.prototype.insertRow = function (row) {
     return this.req('/rest/v1/files', { method: 'POST', headers: { 'Content-Type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(row) });
@@ -182,19 +201,72 @@
   SB.prototype.removeRows = async function (rows) {
     if (!rows || !rows.length) return 0;
     await this.req('/storage/v1/object/' + BUCKET, {
-      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: rows.map(r => r.path) })
+      method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: rows.flatMap(partPaths) })
     });
     await this.req('/rest/v1/files?id=in.(' + rows.map(r => encodeURIComponent(r.id)).join(',') + ')', { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
     return rows.length;
   };
+  // 전체 사용량: 모든 사용자 합계(SQL 함수 storage_total). 함수가 없으면 내 파일 합계로 대신
+  SB.prototype.totalUsed = async function () {
+    try {
+      const v = await this.json('/rest/v1/rpc/storage_total', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) return n;
+    } catch (e) { if (e.needLogin) throw e; }
+    const rows = (await this.json('/rest/v1/files?select=size&limit=1000')) || [];
+    return rows.reduce((a, r) => a + (Number(r.size) || 0), 0);
+  };
+  // 공간 확보: (지금 사용량 + 올릴 크기)가 700MB를 넘으면 내가 올린 파일 중 "PC가 이미 받은 것"만
+  // 오래된 순으로 지워 500MB 아래로. 아직 안 받은 파일은 절대 지우지 않음.
+  SB.prototype.makeRoom = async function (incoming) {
+    incoming = Math.max(0, Number(incoming) || 0);
+    let total = await this.totalUsed();
+    if (total + incoming <= ROOM_HIGH) return { total, removed: 0, freed: 0 };
+    const rows = (await this.json('/rest/v1/files?select=id,path,parts,size&downloaded_at=not.is.null&order=created_at.asc&limit=200')) || [];
+    const del = []; let freed = 0;
+    for (const r of rows) {
+      if (total + incoming <= ROOM_LOW) break;
+      del.push(r); const n = Number(r.size) || 0; total -= n; freed += n;
+    }
+    if (del.length) await this.removeRows(del);
+    return { total, removed: del.length, freed };
+  };
+
   // 3일 정리: "PC가 이미 받았고" + "올린 지 3일 지난" 파일만 지움. 아직 못 받은 파일은 지우지 않음.
   SB.prototype.cleanup = async function (now) {
     const cut = new Date((now || Date.now()) - KEEP_MS).toISOString();
-    const rows = await this.json('/rest/v1/files?select=id,path&downloaded_at=not.is.null&created_at=lt.' + encodeURIComponent(cut) + '&limit=200');
+    const rows = await this.json('/rest/v1/files?select=id,path,parts&downloaded_at=not.is.null&created_at=lt.' + encodeURIComponent(cut) + '&limit=200');
     return this.removeRows(rows || []);
   };
 
-  SB.KEEP_MS = KEEP_MS; SB.BUCKET = BUCKET; SB.MAX_BYTES = MAX_BYTES;
+  /* ---------- 설정 링크: 앱주소#s=<URL·공개키를 담은 값> ----------
+     # 뒤 내용은 GitHub 서버로 전송되지 않고 앱 안에서만 읽힘. 이메일·비밀번호는 절대 넣지 않음. */
+  function b64urlEncode(str) {
+    const u = new TextEncoder().encode(str); let bin = '';
+    for (let i = 0; i < u.length; i++) bin += String.fromCharCode(u[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  const KEY_RE = /^[A-Za-z0-9._-]{20,600}$/;   // anon(JWT) 또는 sb_publishable_... 모양
+  function makeSetupLink(appUrl, url, key) {
+    key = String(key || '').trim();
+    if (!KEY_RE.test(key)) throw new Error('API 키 모양이 올바르지 않습니다.');
+    if (/^sb_secret_/.test(key)) throw new Error('secret 키는 링크에 넣을 수 없습니다.');
+    return String(appUrl).split('#')[0] + '#s=' + b64urlEncode(JSON.stringify({ u: normUrl(url), k: key }));
+  }
+  // 링크 전체나 앞뒤에 다른 글이 섞인 텍스트(카톡 메시지 등)에서도 찾아냄. 잘못된 값이면 null
+  function parseSetupLink(text) {
+    const m = String(text || '').match(/#s=([A-Za-z0-9_-]{10,2000})/);
+    if (!m) return null;
+    try {
+      const j = JSON.parse(b64urlDecode(m[1]));
+      const url = normUrl(j.u), key = String(j.k || '').trim();
+      if (!KEY_RE.test(key) || /^sb_secret_/.test(key)) return null;
+      return { url, key };
+    } catch (_) { return null; }
+  }
+
+  SB.makeSetupLink = makeSetupLink; SB.parseSetupLink = parseSetupLink;
+  SB.KEEP_MS = KEEP_MS; SB.BUCKET = BUCKET; SB.PART_BYTES = PART_BYTES; SB.ROOM_HIGH = ROOM_HIGH; SB.ROOM_LOW = ROOM_LOW; SB.ROOM_HARD = ROOM_HARD; SB.MAX_FILE = MAX_FILE; SB.partPaths = partPaths;
   SB.normUrl = normUrl; SB.jwtSub = jwtSub; SB.makePath = makePath;
   g.SB = SB;
 })(typeof self !== 'undefined' ? self : globalThis);
