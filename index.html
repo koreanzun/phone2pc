@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>파일 보내기</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0a5cff">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="파일보내기">
+<style>
+  :root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#111418,#eef1f5);--sub:light-dark(#5b6470,#9aa4b1);
+    --line:light-dark(#e6e9ee,#262d36);--card:light-dark(#f6f7f9,#161b22);--blue:light-dark(#0a5cff,#4d8bff);--red:#e6261f;--green:light-dark(#00a05a,#2fcf86)}
+  *{box-sizing:border-box;min-width:0}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+  main{max-width:640px;margin:0 auto;padding:20px 16px 40px;display:flex;flex-direction:column;gap:18px}
+  h1{font-size:26px;margin:4px 0 0;line-height:1.15}
+  .sub{color:var(--sub);margin:4px 0 0;font-size:14px}
+  .card{background:var(--card);border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:12px}
+  label.f{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:14px}
+  input[type=text],input[type=email],input[type=password]{font:inherit;font-size:16px;padding:12px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink)}
+  button,.btn{font:inherit;font-weight:700;min-height:48px;padding:12px 18px;border-radius:12px;border:0;background:var(--blue);color:#fff;
+    display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;position:relative;text-align:center}
+  .btn.big{min-height:64px;font-size:18px}
+  .ghost{background:transparent;color:var(--ink);border:1.5px solid var(--line)}
+  .small{min-height:38px;padding:6px 12px;font-size:14px;font-weight:600}
+  .btn input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  button:disabled{opacity:.5}
+  .msg{margin:0;font-size:14px;color:var(--sub);min-height:1.4em}.msg.err{color:var(--red)}.msg.ok{color:var(--green)}
+  ul{list-style:none;margin:0;padding:0}
+  li.it{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+  li.it:last-child{border-bottom:0}
+  .nm{font-weight:600;overflow-wrap:anywhere;line-height:1.3}
+  .meta{font-size:13px;color:var(--sub);grid-column:1}
+  .meta b.w{color:var(--blue)}.meta b.d{color:var(--green)}.meta b.e{color:var(--red)}
+  .bar{grid-column:1/-1;height:6px;border-radius:3px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--blue);transition:width .2s}
+  .head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  h2{font-size:18px;margin:0}
+  .note{font-size:13px;color:var(--sub);margin:0}
+  details{border-top:1px solid var(--line);padding-top:10px}
+  summary{cursor:pointer;font-weight:700;padding:6px 0;min-height:32px}
+  .pwf{display:flex;flex-direction:column;gap:10px;padding-top:8px}
+  label.chk{display:flex;gap:8px;align-items:flex-start;font-size:14px;color:var(--sub)}
+  label.chk input{width:18px;height:18px;margin:1px 0 0;flex:none}
+  [hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>PC로 파일 보내기</h1>
+    <p class="sub" id="who">설정을 불러오는 중…</p>
+  </header>
+
+  <!-- 처음 설정 / 다시 로그인 -->
+  <section class="card" id="setup" hidden>
+    <h2>처음 한 번만 설정</h2>
+    <label class="f">Project URL<input type="text" id="url" placeholder="https://xxxx.supabase.co" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+    <label class="f">API 키 (anon 또는 publishable)<input type="text" id="key" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+    <label class="f">이메일<input type="email" id="email" autocapitalize="off" autocomplete="username"></label>
+    <label class="f">비밀번호<input type="password" id="pw" autocomplete="current-password"></label>
+    <button id="login">로그인</button>
+    <p class="msg" id="loginMsg"></p>
+    <p class="note">비밀번호는 저장하지 않고 로그인 토큰만 이 휴대폰에 저장합니다.</p>
+  </section>
+
+  <!-- 보내기 -->
+  <section class="card" id="send" hidden>
+    <div class="grid2">
+      <label class="btn big">사진·동영상<input type="file" id="pickMedia" accept="image/*,video/*" multiple></label>
+      <label class="btn big ghost">파일<input type="file" id="pickAny" multiple></label>
+    </div>
+    <p class="msg" id="sendMsg">고르면 바로 올라갑니다. 파일당 최대 50MB.</p>
+    <ul id="queue"></ul>
+  </section>
+
+  <section class="card" id="recent" hidden>
+    <div class="head"><h2>최근 보낸 파일</h2><button class="ghost small" id="reload">새로고침</button></div>
+    <ul id="list"></ul>
+    <p class="note" id="usage"></p>
+    <p class="note">PC가 받으면 "받음"으로 바뀝니다. 받은 파일은 올린 지 3일 뒤 저장소에서 자동 삭제되고, 아직 못 받은 파일은 받을 때까지 남아 있습니다.</p>
+    <details id="pwBox">
+      <summary>비밀번호 변경</summary>
+      <div class="pwf">
+        <label class="f">지금 비밀번호<input type="password" id="pwCur" autocomplete="current-password"></label>
+        <label class="f">새 비밀번호 (8자 이상)<input type="password" id="pwNew" autocomplete="new-password"></label>
+        <label class="f">새 비밀번호 한 번 더<input type="password" id="pwNew2" autocomplete="new-password"></label>
+        <label class="chk"><input type="checkbox" id="pwOthers"> 다른 기기(PC 확장 등)도 로그아웃 — 비밀번호가 새었을 때</label>
+        <button id="pwGo">비밀번호 바꾸기</button>
+        <p class="msg" id="pwMsg"></p>
+      </div>
+    </details>
+    <button class="ghost small" id="logout">이 폰에서 로그아웃</button>
+  </section>
+</main>
+
+<script src="sb.js"></script>
+<script>
+{
+  const $ = (s) => document.querySelector(s);
+  const KEY = 'phone2pc';
+  const store = {
+    get: async () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (_) { return {}; } },
+    set: async (p) => { let c = {}; try { c = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (_) {} localStorage.setItem(KEY, JSON.stringify(Object.assign(c, p))); }
+  };
+  const sb = new SB(store);
+  const MIB = 1048576;
+  const fmt = (b) => b < 1024 ? b + ' B' : b < MIB ? Math.round(b / 1024) + ' KB' : (b / MIB).toFixed(1) + ' MB';
+  function when(iso) {
+    const t = Date.parse(iso), d = Date.now() - t;
+    if (!t) return '';
+    if (d < 60e3) return '방금'; if (d < 3600e3) return Math.floor(d / 60e3) + '분 전'; if (d < 86400e3) return Math.floor(d / 3600e3) + '시간 전';
+    return Math.floor(d / 86400e3) + '일 전';
+  }
+  function say(el, t, cls) { el.textContent = t; el.className = 'msg' + (cls ? ' ' + cls : ''); }
+
+  async function show() {
+    const c = await store.get();
+    const ok = !!(c.url && c.refresh);
+    $('#setup').hidden = ok; $('#send').hidden = !ok; $('#recent').hidden = !ok;
+    $('#who').textContent = ok ? '연결됨 · ' + c.url.replace('https://', '') : 'Supabase 정보를 넣고 로그인하세요.';
+    if (!ok) { $('#url').value = c.url || ''; $('#key').value = c.key || ''; }
+    if (ok) { await refresh(); await takeShared(); }
+  }
+  function needLogin(e) { if (e && e.needLogin) { show(); return true; } return false; }
+
+  $('#login').addEventListener('click', async () => {
+    const b = $('#login'); b.disabled = true; say($('#loginMsg'), '로그인 중…');
+    try { await sb.login($('#url').value, $('#key').value, $('#email').value, $('#pw').value); $('#pw').value = ''; say($('#loginMsg'), ''); await show(); }
+    catch (e) { say($('#loginMsg'), '로그인 실패: ' + e.message, 'err'); }
+    b.disabled = false;
+  });
+  $('#logout').addEventListener('click', async () => { await sb.logout(); show(); });
+  $('#reload').addEventListener('click', () => refresh());
+
+  $('#pwGo').addEventListener('click', async () => {
+    const cur = $('#pwCur').value, n1 = $('#pwNew').value, n2 = $('#pwNew2').value, msg = $('#pwMsg');
+    if (!cur || !n1) return say(msg, '칸을 모두 채워 주세요.', 'err');
+    if (n1 !== n2) return say(msg, '새 비밀번호 두 칸이 서로 다릅니다.', 'err');
+    const b = $('#pwGo'); b.disabled = true; say(msg, '바꾸는 중…');
+    try {
+      await sb.changePassword(cur, n1, $('#pwOthers').checked);
+      $('#pwCur').value = $('#pwNew').value = $('#pwNew2').value = '';
+      say(msg, $('#pwOthers').checked
+        ? '바뀌었습니다. 다른 기기는 로그아웃됐으니 PC 확장에서 새 비밀번호로 다시 로그인하세요.'
+        : '바뀌었습니다. 다음에 로그인할 때부터 새 비밀번호를 쓰세요. (PC 확장은 그대로 사용 가능)', 'ok');
+      $('#pwOthers').checked = false;
+    } catch (e) { if (!needLogin(e)) say(msg, '실패: ' + e.message, 'err'); }
+    b.disabled = false;
+  });
+
+  /* ---------- 올리기 ---------- */
+  function putFile(path, file, onProgress) {
+    return Promise.all([sb.token(), sb.uploadUrl(path), store.get()]).then(([tok, url, c]) => new Promise((res, rej) => {
+      const x = new XMLHttpRequest();
+      x.open('POST', url);
+      x.setRequestHeader('apikey', c.key);
+      x.setRequestHeader('Authorization', 'Bearer ' + tok);
+      x.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      x.setRequestHeader('x-upsert', 'false');
+      x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      x.onload = () => {
+        if (x.status >= 200 && x.status < 300) return res();
+        let m = x.responseText; try { const j = JSON.parse(m); m = j.message || j.error || m; } catch (_) {}
+        rej(new Error('[' + x.status + '] ' + String(m).slice(0, 200)));
+      };
+      x.onerror = () => rej(new Error('네트워크 오류'));
+      x.send(file);
+    }));
+  }
+  function row(file) {
+    const li = document.createElement('li'); li.className = 'it';
+    const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = file.name || '이름 없음';
+    const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = fmt(file.size) + ' · 대기';
+    const bar = document.createElement('div'); bar.className = 'bar'; const bi = document.createElement('i'); bar.append(bi);
+    li.append(nm, document.createElement('span'), meta, bar);
+    $('#queue').append(li);
+    return { li, meta, bi };
+  }
+  let active = 0;
+  async function uploadAll(files) {
+    const arr = Array.from(files || []); if (!arr.length) return;
+    active++;
+    say($('#sendMsg'), arr.length + '개 올리는 중… 앱을 닫지 마세요.');
+    let ok = 0;
+    const c = await store.get();
+    for (const f of arr) {
+      const ui = row(f);
+      if (f.size > SB.MAX_BYTES) { ui.meta.textContent = fmt(f.size) + ' · 50MB를 넘어 보낼 수 없습니다'; ui.meta.style.color = 'var(--red)'; continue; }
+      const name = String(f.name || ('file-' + Date.now())).slice(0, 255);
+      const path = SB.makePath(c.uid, name);
+      try {
+        ui.meta.textContent = fmt(f.size) + ' · 올리는 중';
+        await putFile(path, f, (p) => { ui.bi.style.width = Math.round(p * 95) + '%'; });
+        try { await sb.insertRow({ name, path, size: f.size, mime: f.type || null }); }
+        catch (e) { await sb.req('/storage/v1/object/' + SB.BUCKET, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prefixes: [path] }) }).catch(() => {}); throw e; }
+        ui.bi.style.width = '100%'; ui.meta.textContent = fmt(f.size) + ' · 완료'; ok++;
+      } catch (e) {
+        ui.meta.textContent = fmt(f.size) + ' · 실패: ' + e.message; ui.meta.style.color = 'var(--red)';
+        if (needLogin(e)) break;
+      }
+    }
+    active--;
+    say($('#sendMsg'), ok === arr.length ? ok + '개 보냄. PC 크롬에서 확장 아이콘을 눌러 받으세요.' : ok + '개 보냄, ' + (arr.length - ok) + '개 실패', ok === arr.length ? 'ok' : 'err');
+    refresh();
+    setTimeout(() => { if (!active) $('#queue').textContent = ''; }, 8000);
+  }
+  for (const id of ['#pickMedia', '#pickAny']) $(id).addEventListener('change', (e) => { const fl = Array.from(e.target.files || []); e.target.value = ''; uploadAll(fl); });
+
+  /* ---------- 목록 ---------- */
+  async function refresh() {
+    const ul = $('#list');
+    try {
+      sb.cleanup().catch(() => {});
+      const rows = await sb.listRecent(100) || [];
+      ul.textContent = '';
+      if (!rows.length) { const li = document.createElement('li'); li.className = 'note'; li.textContent = '아직 보낸 파일이 없습니다.'; ul.append(li); }
+      let total = 0;
+      for (const r of rows) {
+        total += Number(r.size) || 0;
+        const li = document.createElement('li'); li.className = 'it';
+        const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = r.name;
+        const del = document.createElement('button'); del.className = 'ghost small'; del.textContent = '삭제';
+        del.addEventListener('click', async () => {
+          if (del.dataset.arm !== '1') { del.dataset.arm = '1'; del.textContent = '삭제?'; setTimeout(() => { del.dataset.arm = ''; del.textContent = '삭제'; }, 4000); return; }
+          del.disabled = true;
+          try { await sb.removeRows([r]); refresh(); } catch (e) { del.disabled = false; del.textContent = '실패'; needLogin(e); }
+        });
+        const meta = document.createElement('div'); meta.className = 'meta';
+        const st = document.createElement('b'); st.className = r.downloaded_at ? 'd' : 'w'; st.textContent = r.downloaded_at ? '받음' : 'PC 대기';
+        meta.append(st, document.createTextNode(' · ' + fmt(Number(r.size) || 0) + ' · ' + when(r.created_at)));
+        li.append(nm, del, meta); ul.append(li);
+      }
+      $('#usage').textContent = '저장소 사용 약 ' + fmt(total) + ' / 1GB (무료 요금제)';
+    } catch (e) {
+      if (!needLogin(e)) { ul.textContent = ''; const li = document.createElement('li'); li.className = 'note'; li.textContent = '목록을 불러오지 못했습니다: ' + e.message; ul.append(li); }
+    }
+  }
+
+  /* ---------- 안드로이드 '공유'로 받은 파일 ---------- */
+  function idb() {
+    return new Promise((res, rej) => { const o = indexedDB.open('share', 1); o.onupgradeneeded = () => o.result.createObjectStore('kv'); o.onsuccess = () => res(o.result); o.onerror = () => rej(o.error); });
+  }
+  async function takeShared() {
+    if (!('indexedDB' in self)) return;
+    let files = [];
+    try {
+      const d = await idb();
+      files = await new Promise((res, rej) => {
+        const tx = d.transaction('kv', 'readwrite'), st = tx.objectStore('kv'), g = st.get('pending');
+        let v = [];
+        g.onsuccess = () => { v = g.result || []; st.delete('pending'); };
+        tx.oncomplete = () => res(v); tx.onerror = () => rej(tx.error);
+      });
+      d.close();
+    } catch (_) { return; }
+    if (location.search) history.replaceState(null, '', location.pathname);
+    if (files.length) uploadAll(files);
+  }
+
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#recent').hidden) refresh(); });
+  show();
+}
+</script>
+</body>
+</html>
