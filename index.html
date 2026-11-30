@@ -55,8 +55,8 @@
   .cfg > div{display:flex;flex-direction:column}.cfg b{overflow-wrap:anywhere}
   .qr{background:#fff;border-radius:12px;padding:10px;width:min(240px,100%);align-self:center}
   .qr svg{display:block;width:100%;height:auto}
-  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--line);border-radius:12px;padding:4px}
-  .tab{min-height:40px;padding:6px 8px;font-size:15px;background:transparent;color:var(--sub);border-radius:9px}
+  .tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;background:var(--line);border-radius:12px;padding:4px}
+  .tab{min-height:44px;padding:6px 4px;font-size:14px;line-height:1.2;background:transparent;color:var(--sub);border-radius:9px}
   .tab[aria-selected=true]{background:var(--bg);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
   .tab b{margin-left:4px;color:var(--blue)}
   [hidden]{display:none!important}
@@ -111,6 +111,7 @@
     <div class="tabs" role="tablist">
       <button class="tab" id="tabNew" role="tab" aria-selected="true">새로운 파일</button>
       <button class="tab" id="tabGot" role="tab" aria-selected="false">받은 파일</button>
+      <button class="tab" id="tabIn" role="tab" aria-selected="false">PC에서 옴</button>
     </div>
     <ul id="list"></ul>
     <details id="pwBox">
@@ -349,10 +350,12 @@
     tab = t;
     $('#tabNew').setAttribute('aria-selected', String(t === 'new'));
     $('#tabGot').setAttribute('aria-selected', String(t === 'got'));
+    $('#tabIn').setAttribute('aria-selected', String(t === 'in'));
     renderList();
   }
   $('#tabNew').addEventListener('click', () => setTab('new'));
   $('#tabGot').addEventListener('click', () => setTab('got'));
+  $('#tabIn').addEventListener('click', () => setTab('in'));
 
   function tabLabel(btn, text, n) {
     btn.textContent = text;
@@ -360,13 +363,18 @@
   }
   function renderList() {
     const ul = $('#list'); ul.textContent = '';
-    const fresh = rows.filter((r) => !r.downloaded_at), got = rows.filter((r) => r.downloaded_at);
+    // 새로운 파일·받은 파일: 폰에서 PC로 보낸 것 / PC에서 온 파일: PC에서 올려 폰으로 온 것
+    const toPc = rows.filter((r) => r.dest !== 'phone');
+    const fresh = toPc.filter((r) => !r.downloaded_at), got = toPc.filter((r) => r.downloaded_at);
+    const inbox = rows.filter((r) => r.dest === 'phone');
     tabLabel($('#tabNew'), '새로운 파일', fresh.length);
     tabLabel($('#tabGot'), '받은 파일', got.length);
-    const show = tab === 'new' ? fresh : got;
+    tabLabel($('#tabIn'), 'PC에서 옴', inbox.filter((r) => !r.downloaded_at).length);
+    const show = tab === 'new' ? fresh : tab === 'got' ? got : inbox;
     if (!show.length) {
       const li = document.createElement('li'); li.className = 'note';
-      li.textContent = tab === 'new' ? '아직 PC로 받지 않은 파일이 없습니다.' : '받은 파일이 없습니다.';
+      li.textContent = tab === 'new' ? '아직 PC로 받지 않은 파일이 없습니다.' : tab === 'got' ? '받은 파일이 없습니다.'
+        : 'PC에서 온 파일이 없습니다. PC 크롬 확장의 "폰으로 보내기"로 보낼 수 있어요.';
       ul.append(li); return;
     }
     for (const r of show) {
@@ -374,13 +382,14 @@
       const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = r.name;
       const meta = document.createElement('div'); meta.className = 'meta';
       const st = document.createElement('b');
-      if (r.downloaded_at) { st.className = 'd'; st.textContent = '받음 ' + when(r.downloaded_at); }
+      if (r.dest === 'phone') { st.className = r.downloaded_at ? 'd' : 'w'; st.textContent = r.downloaded_at ? '폰에 저장함 ' + when(r.downloaded_at) : '새로 옴'; }
+      else if (r.downloaded_at) { st.className = 'd'; st.textContent = '받음 ' + when(r.downloaded_at); }
       else { st.className = 'w'; st.textContent = 'PC 대기'; }
       meta.append(st, document.createTextNode(' · ' + fmt(Number(r.size) || 0) + ' · 올림 ' + when(r.created_at)));
       const acts = document.createElement('div'); acts.className = 'acts';
       const btn = (text, cls, fn) => { const b = document.createElement('button'); b.className = 'small ' + cls; b.textContent = text; b.addEventListener('click', () => fn(b)); acts.append(b); return b; };
       btn('폰에 저장', 'ghost', (b) => saveToPhone(r, b, li));
-      if (r.downloaded_at) btn('PC로 다시', 'ghost', (b) => resendToPC(r, b));
+      if (r.downloaded_at && r.dest !== 'phone') btn('PC로 다시', 'ghost', (b) => resendToPC(r, b));
       btn('삭제', 'ghost danger', async (b) => {                 // 한 번 누르면 바로 삭제
         b.disabled = true; b.textContent = '삭제 중…';
         try { await sb.removeRows([r]); li.remove(); rows = rows.filter((x) => x !== r); renderList(); }
@@ -409,6 +418,10 @@
       li.append(link);
       setTimeout(() => { URL.revokeObjectURL(url); link.remove(); }, 120000);
       b.textContent = '폰에 저장됨';
+      // PC에서 온 파일은 '폰에 저장함'으로 기록 (3일 보관·공간 정리 대상이 됨)
+      if (r.dest === 'phone' && !r.downloaded_at) {
+        try { await sb.markDownloaded(r.id); r.downloaded_at = new Date().toISOString(); const st = li.querySelector('.meta b'); if (st) { st.className = 'd'; st.textContent = '폰에 저장함 방금'; } tabLabel($('#tabIn'), 'PC에서 옴', rows.filter((x) => x.dest === 'phone' && !x.downloaded_at).length); } catch (_) {}
+      }
     } catch (e) { b.textContent = '저장 실패'; say($('#sendMsg'), '폰에 저장 실패: ' + e.message, 'err'); needLogin(e); }
     setTimeout(() => { b.disabled = false; b.textContent = '폰에 저장'; }, 4000);
   }

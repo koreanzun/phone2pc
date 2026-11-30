@@ -159,19 +159,19 @@
 
   /* ---------- 목록 ---------- */
   SB.prototype.listPending = function (limit) {
-    return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at&downloaded_at=is.null&order=created_at.asc&limit=' + (limit || 50));
+    return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at&dest=eq.pc&downloaded_at=is.null&order=created_at.asc&limit=' + (limit || 50));
   };
   SB.prototype.listRecent = function (limit) {
-    return this.json('/rest/v1/files?select=id,name,path,size,parts,mime,created_at,downloaded_at&order=created_at.desc&limit=' + (limit || 100));
+    return this.json('/rest/v1/files?select=id,name,path,size,parts,mime,dest,created_at,downloaded_at&order=created_at.desc&limit=' + (limit || 100));
   };
   SB.prototype.countPending = async function () {
-    const rows = await this.json('/rest/v1/files?select=id&downloaded_at=is.null&limit=1000');
+    const rows = await this.json('/rest/v1/files?select=id&dest=eq.pc&downloaded_at=is.null&limit=1000');
     return (rows || []).length;
   };
   SB.prototype.getRows = function (ids) {
     const safe = (ids || []).filter(x => /^[0-9a-f-]{36}$/i.test(String(x)));
     if (!safe.length) return Promise.resolve([]);
-    return this.json('/rest/v1/files?select=id,name,path,size,parts,created_at,downloaded_at&id=in.(' + safe.join(',') + ')');
+    return this.json('/rest/v1/files?select=id,name,path,size,parts,mime,dest,created_at,downloaded_at&id=in.(' + safe.join(',') + ')');
   };
   // PC로 다시: '받음' 표시를 지워 새 파일로 되돌림 → 켜져 있는 PC가 자동으로 다시 받음
   SB.prototype.markPending = function (id) {
